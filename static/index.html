@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#E8DFD1" />
+  <title>手冲日记 · Pour Over</title>
+  <link rel="icon" type="image/png" href="/coffee-icon.png" />
+  <link rel="apple-touch-icon" href="/coffee-icon.png" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/style.css?v=journal3" />
+</head>
+<body>
+  <div class="notebook">
+    <!-- 左侧活页装订孔 -->
+    <div class="binder-holes" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+
+    <!-- 手账扉页顶部 -->
+    <header class="journal-header">
+      <div class="brand">
+        <div class="brand-stamp" id="brandIcon" title="点击可在设置中更换咖啡图标">
+          <img src="/coffee-icon.png" alt="手冲日记" />
+        </div>
+        <div class="brand-title">
+          <h1 id="appTitle">手冲日记</h1>
+          <p id="appSubtitle">每日风味萃取手账</p>
+        </div>
+      </div>
+
+      <div class="header-btns">
+        <button class="paper-icon-btn" id="refreshBtn" title="立即同步最新记录" aria-label="同步">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+        </button>
+        <button class="paper-icon-btn" id="settingsBtn" title="头像、昵称、提醒与链接" aria-label="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 双人和纸胶带便利贴 -->
+    <section class="duo-notes" id="duoStrip"></section>
+
+    <!-- 印章打卡栏 -->
+    <section class="stamp-bar">
+      <button class="stamp-btn" id="quickBrewBtn">
+        <span class="stamp-left">
+          <span class="stamp-title" id="quickBrewLabel">刚喝完一杯</span>
+          <span class="stamp-sub" id="quickBrewSub">当前视角：小A · 盖个戳记下此刻</span>
+        </span>
+        <span class="stamp-circle">+1</span>
+      </button>
+      <button class="memo-btn" id="detailBrewBtn" title="记风味、评分、备注或补卡">
+        <span>记风味</span>
+        <small>补卡/备注</small>
+      </button>
+    </section>
+
+    <!-- 干净米白底纸日历本 -->
+    <section class="journal-cal">
+      <div class="washi-tape"></div>
+      <div class="cal-top">
+        <div class="cal-month-wrap">
+          <span class="cal-month-big" id="calMonthTitle">十二月</span>
+          <span class="cal-year-eng" id="calYearEng">Dec. 2026</span>
+        </div>
+        <div class="cal-right-tools">
+          <span class="sync-tag" id="syncDaysPill" title="本月两人同一天都打卡的天数">同频 0 天</span>
+          <button class="mini-today" id="todayBtn">今</button>
+          <button class="mini-arrow" id="prevMonthBtn" aria-label="上个月">‹</button>
+          <button class="mini-arrow" id="nextMonthBtn" aria-label="下个月">›</button>
+        </div>
+      </div>
+
+      <div class="cal-week-row">
+        <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+      </div>
+
+      <div class="cal-sheet-grid" id="calGrid"></div>
+
+      <div class="cal-legend" id="calLegend"></div>
+    </section>
+
+    <!-- 撕纸横线便签记录 -->
+    <section class="torn-memo">
+      <div class="washi-tape"></div>
+      <div class="memo-head">
+        <div>
+          <h3 id="selectedDateTitle">今天 · 饮用记录</h3>
+          <p class="memo-sub" id="selectedDateSub">点击日历上任意一天查看两人明细</p>
+        </div>
+        <button class="memo-add" id="addForDateBtn">+ 补记一杯</button>
+      </div>
+      <div class="day-log-list" id="dayLogList"></div>
+    </section>
+
+    <footer class="app-footer">
+      <span id="syncStatus">云端实时互通 · 每 15 秒自动刷新</span>
+    </footer>
+  </div>
+
+  <!-- 记风味 / 补卡 底部抽屉 -->
+  <div class="modal-backdrop" id="brewModal" aria-hidden="true">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3>记录这一杯的风味</h3>
+        <button class="close-btn" data-close="brewModal">✕</button>
+      </div>
+      <form id="brewForm" class="sheet-body">
+        <div class="field">
+          <label>谁冲的</label>
+          <div class="segmented" id="brewUserSegment"></div>
+        </div>
+
+        <div class="field">
+          <label>萃取时间（默认现在，可改补卡）</label>
+          <input type="datetime-local" id="brewTimeInput" required />
+        </div>
+
+        <div class="field">
+          <label>今日风味（可选）</label>
+          <div class="flavor-chips" id="flavorChips">
+            <button type="button" class="chip" data-flavor="浅烘果酸">浅烘果酸</button>
+            <button type="button" class="chip" data-flavor="中烘坚果">中烘坚果</button>
+            <button type="button" class="chip" data-flavor="深烘焦糖">深烘焦糖</button>
+            <button type="button" class="chip" data-flavor="冰滴冷萃">冰滴冷萃</button>
+            <button type="button" class="chip" data-flavor="手冲慢萃">手冲慢萃</button>
+            <button type="button" class="chip" data-flavor="浓缩双份">浓缩双份</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>风味评分（点亮咖啡豆）</label>
+          <div class="bean-rating" id="beanRating">
+            <button type="button" class="bean-btn" data-val="1">☕</button>
+            <button type="button" class="bean-btn" data-val="2">☕</button>
+            <button type="button" class="bean-btn" data-val="3">☕</button>
+            <button type="button" class="bean-btn" data-val="4">☕</button>
+            <button type="button" class="bean-btn" data-val="5">☕</button>
+            <span class="rating-hint" id="ratingHint">未评分</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>私密风味笔记（可选）</label>
+          <textarea id="brewNoteInput" rows="2" maxlength="200" placeholder="写点只有你们俩懂的冲煮心得…"></textarea>
+        </div>
+
+        <button type="submit" class="primary-submit-btn">保存这一杯</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 设置抽屉 -->
+  <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
+    <div class="sheet sheet-tall">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3>手冲日记设置</h3>
+        <button class="close-btn" data-close="settingsModal">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="settings-section">
+          <h4>成员头像、昵称与推送提醒</h4>
+          <p class="settings-hint">两人资料独立存储，改完实时同步，互不覆盖。</p>
+          <div id="profileEditors" class="profile-editors"></div>
+        </div>
+
+        <div class="settings-section">
+          <h4>咖啡图标与伪装标题</h4>
+          <div class="app-icon-row">
+            <div class="icon-preview" id="settingsIconPreview"></div>
+            <div class="icon-controls">
+              <label class="upload-pill">
+                上传咖啡图标
+                <input type="file" id="appIconInput" accept="image/*" hidden />
+              </label>
+              <button type="button" class="ghost-pill" id="resetAppIconBtn">恢复默认</button>
+            </div>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label>页面标题</label>
+              <input type="text" id="settingTitleInput" maxlength="20" />
+            </div>
+            <div class="field">
+              <label>副标题</label>
+              <input type="text" id="settingSubtitleInput" maxlength="30" />
+            </div>
+          </div>
+          <button type="button" class="secondary-btn" id="saveSiteSettingsBtn">保存标题设置</button>
+        </div>
+
+        <div class="settings-section">
+          <h4>双人专属链接（免登录直接锁定身份）</h4>
+          <p class="settings-hint">发给对方点开直接锁定视角并记住暗号。</p>
+          <div class="link-row">
+            <button type="button" class="copy-link-btn" id="copyLinkA">复制 <span class="nameA">小A</span> 专属链接</button>
+            <button type="button" class="copy-link-btn" id="copyLinkB">复制 <span class="nameB">小B</span> 专属链接</button>
+          </div>
+        </div>
+
+        <div class="settings-section danger-zone">
+          <h4>数据管理</h4>
+          <button type="button" class="danger-btn" id="clearAllBtn">清空所有历史打卡记录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div class="toast" id="toast"></div>
+
+  <script src="/app.js?v=journal3"></script>
+</body>
+</html>

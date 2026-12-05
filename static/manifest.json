@@ -1,0 +1,16 @@
+{
+  "name": "手冲日记",
+  "short_name": "手冲日记",
+  "description": "两人份的每日手冲咖啡风味打卡日历",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F1E7",
+  "theme_color": "#F6F1E7",
+  "icons": [
+    {
+      "src": "/coffee-icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
