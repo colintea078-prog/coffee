@@ -1,4 +1,4 @@
-# ☕ 手冲日记 · Pour Over Diary
+# ☕ 手冲咖啡日记 · Pour Over Diary
 
 > 两人份的实体手账风「手冲咖啡」联动打卡日历 — **0 元免费部署**到 Cloudflare Workers + KV，免买服务器、免买域名、支持桌面伪装 App、断咖天数统计、同频荧光标记与手机实时弹窗推送。
 
