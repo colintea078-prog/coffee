@@ -105,10 +105,10 @@ def init_db() -> None:
         if SEED_DEMO and seeded == "0" and cnt == 0:
             now = datetime.now()
             samples = [
-                ("a", now - timedelta(days=3, hours=2), "中烘坚果", 4, "睡前慢萃，温度刚好"),
-                ("b", now - timedelta(days=3, hours=1), "冰滴冷萃", 5, "今晚风味太绝了"),
-                ("b", now - timedelta(days=1, hours=4), "深烘焦糖", 4, "加班回来奖励自己一杯"),
-                ("a", now - timedelta(hours=5), "浅烘果酸", 5, "午休小憩，顺滑回甘"),
+                ("a", now - timedelta(days=3, hours=2), "中烘坚果", 4, "巴西日晒，90°C 闷蒸刚好"),
+                ("b", now - timedelta(days=3, hours=1), "冰滴冷萃", 5, "耶加雪菲冷萃，花香很明显"),
+                ("b", now - timedelta(days=1, hours=4), "深烘焦糖", 4, "曼特宁，浓郁可可尾韵"),
+                ("a", now - timedelta(hours=5), "浅烘果酸", 5, "埃塞水洗，干净柑橘回甘"),
             ]
             for uid, dt, flavor, rating, note in samples:
                 cur.execute(

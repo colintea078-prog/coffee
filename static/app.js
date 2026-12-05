@@ -1,6 +1,6 @@
 (() => {
   const DEFAULT_ICON_HTML = `<img src="/coffee-icon.png" alt="手冲日记" />`;
-  const RATING_TEXTS = ["未评分", "浅尝辄止", "微醺顺口", "风味在线", "回甘上头", "今日神杯"];
+  const RATING_TEXTS = ["未评分", "清淡顺口", "均衡柔和", "香气在线", "余韵回甘", "今日神杯"];
   const CN_MONTHS = ["", "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"];
   const EN_MONTHS = ["", "Jan.", "Feb.", "Mar.", "Apr.", "May", "Jun.", "Jul.", "Aug.", "Sep.", "Oct.", "Nov.", "Dec."];
 
