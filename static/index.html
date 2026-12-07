@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" href="/coffee-icon.png" />
   <link rel="apple-touch-icon" href="/coffee-icon.png" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/style.css?v=journal3" />
+  <link rel="stylesheet" href="/style.css?v=journal4" />
 </head>
 <body>
   <div class="notebook">
@@ -56,13 +56,13 @@
     <section class="stamp-bar">
       <button class="stamp-btn" id="quickBrewBtn">
         <span class="stamp-left">
-          <span class="stamp-title" id="quickBrewLabel">刚喝完一杯</span>
-          <span class="stamp-sub" id="quickBrewSub">当前视角：小A · 盖个戳记下此刻</span>
+          <span class="stamp-title" id="quickBrewLabel">开始喝咖啡</span>
+          <span class="stamp-sub" id="quickBrewSub">当前视角：小A · 点一下记下开喝</span>
         </span>
-        <span class="stamp-circle">+1</span>
+        <span class="stamp-circle" id="quickBrewBadge">开</span>
       </button>
-      <button class="memo-btn" id="detailBrewBtn" title="记风味、评分、备注或补卡">
-        <span>记风味</span>
+      <button class="memo-btn" id="detailBrewBtn" title="直接补记一杯完整的饮用记录">
+        <span>补记</span>
         <small>补卡/备注</small>
       </button>
     </section>
@@ -110,22 +110,24 @@
     </footer>
   </div>
 
-  <!-- 记风味 / 补卡 底部抽屉 -->
+  <!-- 记风味 / 结束这一杯 / 补卡 底部抽屉 -->
   <div class="modal-backdrop" id="brewModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3>记录这一杯的风味</h3>
+        <h3 id="brewModalTitle">记录这一杯的风味</h3>
         <button class="close-btn" data-close="brewModal">✕</button>
       </div>
       <form id="brewForm" class="sheet-body">
-        <div class="field">
-          <label>谁冲的</label>
+        <div class="finish-summary" id="finishSummary" style="display:none"></div>
+
+        <div class="field" id="brewUserField">
+          <label>谁喝的</label>
           <div class="segmented" id="brewUserSegment"></div>
         </div>
 
-        <div class="field">
-          <label>萃取时间（默认现在，可改补卡）</label>
+        <div class="field" id="brewTimeField">
+          <label>饮用时间（默认现在，可改补卡）</label>
           <input type="datetime-local" id="brewTimeInput" required />
         </div>
 
@@ -158,7 +160,7 @@
           <textarea id="brewNoteInput" rows="2" maxlength="200" placeholder="记录豆子产地、水温或冲煮心得…"></textarea>
         </div>
 
-        <button type="submit" class="primary-submit-btn">保存这一杯</button>
+        <button type="submit" class="primary-submit-btn" id="brewSubmitBtn">保存这一杯</button>
       </form>
     </div>
   </div>
@@ -223,6 +225,6 @@
   <!-- Toast 提示 -->
   <div class="toast" id="toast"></div>
 
-  <script src="/app.js?v=journal3"></script>
+  <script src="/app.js?v=journal4"></script>
 </body>
 </html>

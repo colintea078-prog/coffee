@@ -38,6 +38,27 @@ function nowBeijingParts(dateObj = new Date()) {
   };
 }
 
+const BREWING_TIMEOUT_MS = 3 * 3600 * 1000; // 超过 3 小时未点结束自动释放状态
+
+function parseBeijingToMs(fullStr) {
+  if (!fullStr) return NaN;
+  const iso = String(fullStr).replace(" ", "T") + "+08:00";
+  return Date.parse(iso);
+}
+
+function isActiveBrewing(rec, nowMs = Date.now()) {
+  if (!rec || rec.status !== "brewing") return false;
+  const startMs = parseBeijingToMs(rec.happened_at);
+  if (isNaN(startMs)) return false;
+  return nowMs - startMs >= -60000 && nowMs - startMs <= BREWING_TIMEOUT_MS;
+}
+
+function calcDurationMin(startFull, endFull) {
+  const s = parseBeijingToMs(startFull);
+  const e = parseBeijingToMs(endFull);
+  if (isNaN(s) || isNaN(e)) return 0;
+  return Math.max(1, Math.round((e - s) / 60000));
+}
 function checkAuth(request, url, env) {
   const key = (env.ACCESS_KEY || "").trim();
   if (!key) return true;
@@ -228,8 +249,11 @@ export default {
             : sorted.slice(0, 500);
 
         const latest = {};
+        const active_brewing = {};
+        const nowMs = Date.now();
         for (const p of profiles) {
           latest[p.id] = sorted.find((c) => c.user_id === p.id) || null;
+          active_brewing[p.id] = sorted.find((c) => c.user_id === p.id && isActiveBrewing(c, nowMs)) || null;
         }
 
         return jsonResp({
@@ -237,6 +261,7 @@ export default {
           settings,
           checkins,
           latest,
+          active_brewing,
           server_time: nowBeijingParts().full,
           requires_key: Boolean((env.ACCESS_KEY || "").trim()),
         });
@@ -268,6 +293,16 @@ export default {
         const flavor = String(payload.flavor || "").trim().slice(0, 40);
         const rating = Math.max(0, Math.min(5, parseInt(payload.rating || 0, 10) || 0));
         const note = String(payload.note || "").trim().slice(0, 200);
+        const status = payload.status === "brewing" ? "brewing" : "done";
+
+        // 如果是开始喝，防止短时间内重复点两下生成两条正在喝
+        if (status === "brewing") {
+          const all = await getAllCheckins(kv);
+          const existing = all.find((c) => c.user_id === userId && isActiveBrewing(c));
+          if (existing) {
+            return jsonResp({ ok: true, checkin: existing, already_brewing: true }, 200);
+          }
+        }
 
         // 全局唯一 ID，独立写入单条 key，永远不覆盖任何人
         const rand = Math.random().toString(36).slice(2, 8);
@@ -275,9 +310,13 @@ export default {
         const record = {
           id,
           user_id: userId,
+          status,
           happened_at: full,
           date_str: dateStr,
           time_str: timeStr,
+          ended_at: "",
+          end_time_str: "",
+          duration_min: 0,
           flavor,
           rating,
           note,
@@ -291,12 +330,18 @@ export default {
         const receiver = profiles.find((p) => p.id !== userId);
         if (receiver && receiver.push_url) {
           const senderName = sender ? sender.name : "对方";
-          const title = `☕ ${senderName} 刚喝完一杯`;
-          const parts = [];
-          if (flavor) parts.push(`风味：${flavor}`);
-          if (rating > 0) parts.push("☕".repeat(rating));
-          if (note) parts.push(note);
-          const body = parts.length > 0 ? parts.join(" · ") : `${timeStr} 记录了一杯手冲咖啡，点击查看手账`;
+          let title = `☕ ${senderName} 刚喝完一杯`;
+          let body = `${timeStr} 记录了一杯手冲咖啡，点击查看手账`;
+          if (status === "brewing") {
+            title = `☕ ${senderName} 开始喝咖啡了`;
+            body = `${timeStr} 刚开喝，点开手账看看～`;
+          } else {
+            const parts = [];
+            if (flavor) parts.push(`风味：${flavor}`);
+            if (rating > 0) parts.push("☕".repeat(rating));
+            if (note) parts.push(note);
+            if (parts.length > 0) body = parts.join(" · ");
+          }
           const pushPromise = sendPushNotification(
             receiver,
             title,
@@ -312,6 +357,61 @@ export default {
         }
 
         return jsonResp({ ok: true, checkin: record }, 201);
+      }
+
+      // 结束正在喝的这一杯（更新同一条记录，不新增第二条）
+      if (request.method === "POST" && pathname === "/api/checkins/finish") {
+        const payload = await request.json().catch(() => ({}));
+        const id = String(payload.id || "").trim();
+        if (!id) return jsonResp({ error: "缺少记录 ID" }, 400);
+
+        const existing = await kv.get(`checkin:${id}`, "json");
+        if (!existing) return jsonResp({ error: "记录不存在" }, 404);
+
+        const nowParts = nowBeijingParts();
+        const flavor = String(payload.flavor || existing.flavor || "").trim().slice(0, 40);
+        const rating = Math.max(0, Math.min(5, parseInt(payload.rating ?? existing.rating ?? 0, 10) || 0));
+        const note = String(payload.note || existing.note || "").trim().slice(0, 200);
+        const durationMin = calcDurationMin(existing.happened_at, nowParts.full);
+
+        const updated = {
+          ...existing,
+          status: "done",
+          ended_at: nowParts.full,
+          end_time_str: nowParts.time,
+          duration_min: durationMin,
+          flavor,
+          rating,
+          note,
+        };
+        await kv.put(`checkin:${id}`, JSON.stringify(updated));
+
+        // 结束推送给对方
+        const profiles = await getProfiles(kv);
+        const sender = profiles.find((p) => p.id === updated.user_id);
+        const receiver = profiles.find((p) => p.id !== updated.user_id);
+        if (receiver && receiver.push_url) {
+          const senderName = sender ? sender.name : "对方";
+          const title = `☕ ${senderName} 喝完了`;
+          const parts = [`${updated.time_str}~${nowParts.time}（${durationMin} 分钟）`];
+          if (flavor) parts.push(flavor);
+          if (rating > 0) parts.push("☕".repeat(rating));
+          if (note) parts.push(note);
+          const pushPromise = sendPushNotification(
+            receiver,
+            title,
+            parts.join(" · "),
+            url.origin,
+            (env.ACCESS_KEY || "").trim()
+          ).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(pushPromise);
+          } else {
+            await pushPromise;
+          }
+        }
+
+        return jsonResp({ ok: true, checkin: updated });
       }
 
       if (request.method === "DELETE" && pathname.startsWith("/api/checkins/")) {

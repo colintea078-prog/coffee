@@ -23,6 +23,9 @@
     settings: {},
     checkins: [],
     latest: {},
+    activeBrewing: {},
+    brewFormMode: "create", // "create" | "finish"
+    finishingCheckinId: null,
     brewFormUser: "a",
     brewFlavor: "",
     brewRating: 0,
@@ -145,6 +148,7 @@
       state.settings = data.settings || {};
       state.checkins = data.checkins || [];
       state.latest = data.latest || {};
+      state.activeBrewing = data.active_brewing || {};
       renderAll();
       $("syncStatus").textContent = `已同步 · ${new Date().toTimeString().slice(0, 5)} · 云端双人互通`;
     } catch (err) {
@@ -181,7 +185,10 @@
     $("duoStrip").innerHTML = state.profiles.map((p, idx) => {
       const isActive = p.id === state.activeUser;
       const lastRec = state.latest[p.id];
-      const lastTxt = formatBreakCoffeeText(lastRec);
+      const brewing = state.activeBrewing[p.id];
+      const lastTxt = brewing
+        ? `<span class="brewing-pill"><span class="brewing-dot"></span>正在喝 · ${escapeHtml(brewing.time_str)}</span>`
+        : escapeHtml(formatBreakCoffeeText(lastRec));
       const sideCls = idx === 0 ? "left" : "right";
       const tapeVar = idx === 0 ? "var(--tape-a)" : "var(--tape-b)";
       return `
@@ -194,7 +201,7 @@
                 <span class="note-name">${escapeHtml(p.name)}</span>
                 ${isActive ? `<span class="me-stamp">我</span>` : ""}
               </div>
-              <div class="note-break">${escapeHtml(lastTxt)}</div>
+              <div class="note-break">${lastTxt}</div>
             </div>
           </div>
           <div class="note-bottom">
@@ -217,10 +224,30 @@
     });
   }
 
+  function calcElapsedMin(happenedAt) {
+    if (!happenedAt) return 0;
+    const dt = new Date(String(happenedAt).replace(" ", "T"));
+    if (isNaN(dt.getTime())) return 0;
+    return Math.max(0, Math.round((Date.now() - dt.getTime()) / 60000));
+  }
+
   function renderQuickBrewBar() {
     const me = state.profileMap[state.activeUser];
     const name = me ? me.name : "我";
-    $("quickBrewSub").textContent = `当前视角：${name} · 盖个戳记下此刻`;
+    const brewing = state.activeBrewing[state.activeUser];
+    const btn = $("quickBrewBtn");
+    if (brewing) {
+      const mins = calcElapsedMin(brewing.happened_at);
+      btn.classList.add("is-finishing");
+      $("quickBrewLabel").textContent = "喝完了";
+      $("quickBrewSub").textContent = `${brewing.time_str} 开喝 · 已进行 ${mins} 分钟 · 点此结束`;
+      $("quickBrewBadge").textContent = "完";
+    } else {
+      btn.classList.remove("is-finishing");
+      $("quickBrewLabel").textContent = "开始喝咖啡";
+      $("quickBrewSub").textContent = `当前视角：${name} · 点一下记下开喝`;
+      $("quickBrewBadge").textContent = "开";
+    }
   }
 
   function renderCalendar() {
@@ -321,6 +348,13 @@
     $("dayLogList").innerHTML = items.map((c) => {
       const p = state.profileMap[c.user_id] || { name: c.user_id, color: "#B86B3B", avatar: "" };
       const beans = c.rating > 0 ? "☕".repeat(c.rating) : "";
+      let timeLabel = escapeHtml(c.time_str);
+      if (c.status === "brewing") {
+        timeLabel = `${escapeHtml(c.time_str)} <span class="brewing-pill"><span class="brewing-dot"></span>正在喝</span>`;
+      } else if (c.end_time_str) {
+        const durTxt = c.duration_min ? ` · ${c.duration_min}分钟` : "";
+        timeLabel = `${escapeHtml(c.time_str)} ~ ${escapeHtml(c.end_time_str)}${durTxt}`;
+      }
       return `
         <div class="log-item" style="--member-color: ${p.color}">
           <div class="log-avatar">${avatarInner(p)}</div>
@@ -328,7 +362,7 @@
             <div class="log-top">
               <div class="log-who">
                 <span class="log-name">${escapeHtml(p.name)}</span>
-                <span class="log-time">${escapeHtml(c.time_str)}</span>
+                <span class="log-time">${timeLabel}</span>
               </div>
               <button class="log-del-btn" data-del-id="${c.id}" title="删除这条记录">删除</button>
             </div>
@@ -359,12 +393,20 @@
   }
 
   async function handleQuickBrew() {
+    const brewing = state.activeBrewing[state.activeUser];
+    if (brewing) {
+      // 正在喝 -> 点「喝完了」弹出可选风味抽屉，可直接不填完成
+      openFinishModal(brewing);
+      return;
+    }
+
+    // 空闲 -> 点「开始喝咖啡」新建一条正在喝记录（只算 1 杯）
     const btn = $("quickBrewBtn");
     btn.disabled = true;
     try {
       await api("/api/checkins", {
         method: "POST",
-        body: JSON.stringify({ user_id: state.activeUser }),
+        body: JSON.stringify({ user_id: state.activeUser, status: "brewing" }),
       });
       const nowD = new Date();
       state.viewYear = nowD.getFullYear();
@@ -372,7 +414,7 @@
       state.selectedDate = formatDate(nowD);
       await loadState(true);
       const p = state.profileMap[state.activeUser];
-      showToast(`${p ? p.name : ""} 刚喝完一杯，已同步 ☕`);
+      showToast(`${p ? p.name : ""} 开始喝咖啡了，已通知对方 ☕`);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -380,10 +422,44 @@
     }
   }
 
+  function openFinishModal(brewingRec) {
+    state.brewFormMode = "finish";
+    state.finishingCheckinId = brewingRec.id;
+    state.brewFormUser = brewingRec.user_id;
+    state.brewFlavor = brewingRec.flavor || "";
+    state.brewRating = brewingRec.rating || 0;
+
+    const mins = Math.max(1, calcElapsedMin(brewingRec.happened_at));
+    const nowTime = `${pad(new Date().getHours())}:${pad(new Date().getMinutes())}`;
+    $("brewModalTitle").textContent = "喝完了！顺手记个风味（可不填）";
+    $("finishSummary").style.display = "block";
+    $("finishSummary").innerHTML = `本杯时间：<b>${escapeHtml(brewingRec.time_str)} ~ ${nowTime}</b>（约 ${mins} 分钟）<br/>下面风味、评分、备注都可以留空，直接点按钮就能完成。`;
+    $("brewUserField").style.display = "none";
+    $("brewTimeField").style.display = "none";
+    $("brewTimeInput").required = false;
+    $("brewSubmitBtn").textContent = "确认喝完（可不填）";
+
+    $("brewNoteInput").value = brewingRec.note || "";
+    $("flavorChips").querySelectorAll(".chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.flavor === state.brewFlavor);
+    });
+    updateBeanRatingUI();
+    $("brewModal").classList.add("open");
+  }
+
   function openBrewModal(forDateStr = null) {
+    state.brewFormMode = "create";
+    state.finishingCheckinId = null;
     state.brewFormUser = state.activeUser;
     state.brewFlavor = "";
     state.brewRating = 0;
+
+    $("brewModalTitle").textContent = "补记一杯风味记录";
+    $("finishSummary").style.display = "none";
+    $("brewUserField").style.display = "flex";
+    $("brewTimeField").style.display = "flex";
+    $("brewTimeInput").required = true;
+    $("brewSubmitBtn").textContent = "保存这一杯";
 
     $("brewUserSegment").innerHTML = state.profiles.map((p) => `
       <button type="button" class="seg-btn ${p.id === state.brewFormUser ? "active" : ""}" data-uid="${p.id}" style="--member-color:${p.color}">
@@ -602,13 +678,30 @@
 
     $("brewForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const happenedAt = $("brewTimeInput").value;
       const note = $("brewNoteInput").value.trim();
       try {
+        if (state.brewFormMode === "finish" && state.finishingCheckinId) {
+          await api("/api/checkins/finish", {
+            method: "POST",
+            body: JSON.stringify({
+              id: state.finishingCheckinId,
+              flavor: state.brewFlavor,
+              rating: state.brewRating,
+              note,
+            }),
+          });
+          $("brewModal").classList.remove("open");
+          await loadState(true);
+          showToast("喝完了，已同步并通知对方 ☕");
+          return;
+        }
+
+        const happenedAt = $("brewTimeInput").value;
         await api("/api/checkins", {
           method: "POST",
           body: JSON.stringify({
             user_id: state.brewFormUser,
+            status: "done",
             happened_at: happenedAt,
             flavor: state.brewFlavor,
             rating: state.brewRating,
