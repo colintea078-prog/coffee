@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-手冲日记 (Pour Over Diary) — 0 元一键部署到 Cloudflare Workers + KV
+手冲日记 (Pour Over Diary) — 0 元一键部署到 Cloudflare Workers + D1（强一致 SQLite 版）
 零第三方依赖（不需要装 Node.js / npm / wrangler），仅需 Python 3 标准库。
 
 用法：
@@ -24,7 +24,50 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 WORKER_TEMPLATE = BASE_DIR / "cf-worker" / "worker.js"
 DEFAULT_WORKER_NAME = os.environ.get("POUR_WORKER_NAME", "pour-over-diary")
-KV_TITLE = os.environ.get("POUR_KV_TITLE", "pour-over-kv")
+DB_NAME = os.environ.get("POUR_DB_NAME", "pour-over-db")
+
+SCHEMA_SQL = [
+    """
+    CREATE TABLE IF NOT EXISTS profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL,
+        avatar TEXT DEFAULT '',
+        badge TEXT DEFAULT '',
+        push_url TEXT DEFAULT ''
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS checkins (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        status TEXT DEFAULT 'done',
+        happened_at TEXT NOT NULL,
+        date_str TEXT NOT NULL,
+        time_str TEXT NOT NULL,
+        ended_at TEXT DEFAULT '',
+        end_time_str TEXT DEFAULT '',
+        duration_min INTEGER DEFAULT 0,
+        flavor TEXT DEFAULT '',
+        rating INTEGER DEFAULT 0,
+        note TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_checkins_date ON checkins(date_str)",
+    "CREATE INDEX IF NOT EXISTS idx_checkins_user ON checkins(user_id, happened_at DESC)",
+    "INSERT OR IGNORE INTO profiles (id, name, color, avatar, badge, push_url) VALUES ('a', '小A', '#C4733B', '', '浅烘派', '')",
+    "INSERT OR IGNORE INTO profiles (id, name, color, avatar, badge, push_url) VALUES ('b', '小B', '#5B7F67', '', '冷萃派', '')",
+    "INSERT OR IGNORE INTO settings (key, value) VALUES ('app_title', '手冲日记')",
+    "INSERT OR IGNORE INTO settings (key, value) VALUES ('app_subtitle', '每日风味萃取手账')",
+    "INSERT OR IGNORE INTO settings (key, value) VALUES ('app_icon', '')",
+]
 
 
 def cf_req(token: str, method: str, path: str, body=None, content_type="application/json"):
@@ -33,7 +76,7 @@ def cf_req(token: str, method: str, path: str, body=None, content_type="applicat
     data = None
     if body is not None:
         if isinstance(body, (dict, list)):
-            data = json.dumps(body).encode("utf-8")
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
         elif isinstance(body, bytes):
             data = body
@@ -58,7 +101,7 @@ def detect_account_id(token: str) -> str:
     res = cf_req(token, "GET", "/accounts")
     accounts = res.get("result") or []
     if not accounts:
-        raise RuntimeError("未能从该 Token 获取到 Cloudflare 账号，请检查 Token 权限是否包含 Account 权限。")
+        raise RuntimeError("未能从该 Token 获取到 Cloudflare 账号，请检查 Token 权限。")
     if len(accounts) == 1:
         return accounts[0]["id"]
     print("\n检测到多个 Cloudflare 账号，请选择编号：")
@@ -68,13 +111,18 @@ def detect_account_id(token: str) -> str:
     return accounts[int(choice) - 1]["id"]
 
 
-def ensure_kv_namespace(token: str, account_id: str) -> str:
-    res = cf_req(token, "GET", f"/accounts/{account_id}/storage/kv/namespaces")
+def ensure_d1_database(token: str, account_id: str) -> str:
+    res = cf_req(token, "GET", f"/accounts/{account_id}/d1/database")
     for item in res.get("result", []):
-        if item.get("title") == KV_TITLE:
-            return item["id"]
-    created = cf_req(token, "POST", f"/accounts/{account_id}/storage/kv/namespaces", {"title": KV_TITLE})
-    return created["result"]["id"]
+        if item.get("name") == DB_NAME:
+            return item["uuid"]
+    created = cf_req(token, "POST", f"/accounts/{account_id}/d1/database", {"name": DB_NAME})
+    return created["result"]["uuid"]
+
+
+def init_d1_schema(token: str, account_id: str, db_id: str) -> None:
+    for sql in SCHEMA_SQL:
+        cf_req(token, "POST", f"/accounts/{account_id}/d1/database/{db_id}/query", {"sql": sql.strip()})
 
 
 def build_worker_script() -> str:
@@ -104,13 +152,13 @@ def build_worker_script() -> str:
     return template.replace("__STATIC_ASSETS__", json.dumps(assets, ensure_ascii=False))
 
 
-def upload_worker(token: str, account_id: str, worker_name: str, kv_id: str, access_key: str, script_source: str) -> None:
+def upload_worker(token: str, account_id: str, worker_name: str, db_id: str, access_key: str, script_source: str) -> None:
     boundary = f"----PourOverBoundary{secrets.token_hex(8)}"
     metadata = {
         "main_module": "worker.js",
         "compatibility_date": "2025-01-01",
         "bindings": [
-            {"type": "kv_namespace", "name": "POUR_KV", "namespace_id": kv_id},
+            {"type": "d1", "name": "DB", "id": db_id},
             {"type": "plain_text", "name": "ACCESS_KEY", "text": access_key},
         ],
     }
@@ -137,12 +185,10 @@ def upload_worker(token: str, account_id: str, worker_name: str, kv_id: str, acc
 
 
 def ensure_workers_subdomain(token: str, account_id: str, worker_name: str) -> str:
-    # 先查是否已有 workers.dev 子域名
     try:
         sub = cf_req(token, "GET", f"/accounts/{account_id}/workers/subdomain")
         subdomain = sub["result"]["subdomain"]
     except RuntimeError:
-        # 首次使用 Workers，自动注册一个干净子域名
         candidate = f"pourover-{secrets.token_hex(3)}"
         print(f"    首次使用 Workers，正在自动注册子域名 {candidate}.workers.dev ...")
         created = cf_req(token, "PUT", f"/accounts/{account_id}/workers/subdomain", {"subdomain": candidate})
@@ -174,29 +220,32 @@ def main():
             print("未输入 Token，已退出。")
             sys.exit(1)
 
-        custom_key = input("2) 设置访问暗号（直接回车则自动生成随机暗号）：").strip()
+        custom_key = input("2) 设置访问口令（直接回车则自动生成随机口令）：").strip()
         access_key = custom_key if custom_key else secrets.token_urlsafe(8)
 
         custom_name = input(f"3) Worker 名称（直接回车默认 {DEFAULT_WORKER_NAME}）：").strip()
         worker_name = custom_name if custom_name else DEFAULT_WORKER_NAME
 
-    print("\n[1/4] 识别 Cloudflare 账号...")
+    print("\n[1/5] 识别 Cloudflare 账号...")
     account_id = detect_account_id(token)
     print(f"      Account ID: {account_id}")
 
-    print("[2/4] 创建/检查云端 KV 存储...")
-    kv_id = ensure_kv_namespace(token, account_id)
-    print(f"      KV Namespace ID: {kv_id}")
+    print("[2/5] 创建/检查云端 D1 强一致数据库...")
+    db_id = ensure_d1_database(token, account_id)
+    print(f"      D1 DB UUID: {db_id}")
 
-    print("[3/4] 打包手账前端并上传 Worker...")
+    print("[3/5] 初始化数据库表结构...")
+    init_d1_schema(token, account_id, db_id)
+
+    print("[4/5] 打包手账前端并上传 Worker...")
     script = build_worker_script()
-    upload_worker(token, account_id, worker_name, kv_id, access_key, script)
+    upload_worker(token, account_id, worker_name, db_id, access_key, script)
 
-    print("[4/4] 启用永久 workers.dev 网址...")
+    print("[5/5] 启用永久 workers.dev 网址...")
     url = ensure_workers_subdomain(token, account_id, worker_name)
 
     print("\n🎉 部署成功！你们俩的永久专属链接如下：\n")
-    print(f"  访问暗号 ：{access_key}")
+    print(f"  访问口令 ：{access_key}")
     print(f"  成员 A   ：{url}/?u=a&k={access_key}")
     print(f"  成员 B   ：{url}/?u=b&k={access_key}")
     print("\n提示：")

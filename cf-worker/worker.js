@@ -1,5 +1,5 @@
-// 手冲日记 (Pour Over) — Cloudflare Workers + KV 永久版后端
-// 每人独立 profile:a / profile:b，每条打卡独立 checkin:<id> key，彻底杜绝并发/缓存覆盖！
+// 手冲日记 (Pour Over) — Cloudflare Workers + D1 强一致永久版后端
+// 真正 0 延迟强一致，告别 KV 60 秒边缘读缓存！
 const STATIC_ASSETS = __STATIC_ASSETS__;
 
 const DEFAULT_PROFILES = {
@@ -12,6 +12,8 @@ const DEFAULT_SETTINGS = {
   app_subtitle: "每日风味萃取手账",
   app_icon: "",
 };
+
+const BREWING_TIMEOUT_MS = 3 * 3600 * 1000;
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -38,8 +40,6 @@ function nowBeijingParts(dateObj = new Date()) {
   };
 }
 
-const BREWING_TIMEOUT_MS = 3 * 3600 * 1000; // 超过 3 小时未点结束自动释放状态
-
 function parseBeijingToMs(fullStr) {
   if (!fullStr) return NaN;
   const iso = String(fullStr).replace(" ", "T") + "+08:00";
@@ -59,6 +59,7 @@ function calcDurationMin(startFull, endFull) {
   if (isNaN(s) || isNaN(e)) return 0;
   return Math.max(1, Math.round((e - s) / 60000));
 }
+
 function checkAuth(request, url, env) {
   const key = (env.ACCESS_KEY || "").trim();
   if (!key) return true;
@@ -87,66 +88,21 @@ function serveStatic(pathname) {
   });
 }
 
-// 兼容读取旧版合并 profiles，并拆分为独立 profile:a / profile:b
-async function getProfiles(kv) {
-  const [pa, pb] = await Promise.all([
-    kv.get("profile:a", "json"),
-    kv.get("profile:b", "json"),
-  ]);
-
-  let legacyMap = {};
-  if (!pa || !pb) {
-    const legacy = await kv.get("profiles", "json");
-    if (Array.isArray(legacy)) {
-      for (const item of legacy) {
-        if (item && (item.id === "a" || item.id === "b")) {
-          legacyMap[item.id] = item;
-        }
-      }
-    }
-  }
-
-  const profA = { ...DEFAULT_PROFILES.a, ...(legacyMap.a || {}), ...(pa || {}), id: "a" };
-  const profB = { ...DEFAULT_PROFILES.b, ...(legacyMap.b || {}), ...(pb || {}), id: "b" };
-  return [profA, profB];
+async function getProfiles(db) {
+  const res = await db.prepare("SELECT id, name, color, avatar, badge, push_url FROM profiles ORDER BY id").all();
+  const map = {};
+  for (const r of res.results || []) map[r.id] = r;
+  return [
+    { ...DEFAULT_PROFILES.a, ...(map.a || {}), id: "a" },
+    { ...DEFAULT_PROFILES.b, ...(map.b || {}), id: "b" },
+  ];
 }
 
-async function getSettings(kv) {
-  const raw = await kv.get("settings", "json");
-  return raw && typeof raw === "object" ? { ...DEFAULT_SETTINGS, ...raw } : { ...DEFAULT_SETTINGS };
-}
-
-// 迁移旧版合并 checkins 数组到独立 checkin:<id> 键（仅执行一次）
-async function migrateLegacyCheckinsIfNeeded(kv) {
-  const migrated = await kv.get("migrated_v2");
-  if (migrated === "1") return;
-  const legacy = await kv.get("checkins", "json");
-  if (Array.isArray(legacy) && legacy.length > 0) {
-    await Promise.all(
-      legacy.map((item, idx) => {
-        const id = `legacy_${item.id || idx}_${item.user_id || "a"}`;
-        const rec = { ...item, id };
-        return kv.put(`checkin:${id}`, JSON.stringify(rec));
-      })
-    );
-  }
-  await kv.put("migrated_v2", "1");
-}
-
-// 列出所有独立打卡记录（绝不互相覆盖）
-async function getAllCheckins(kv) {
-  await migrateLegacyCheckinsIfNeeded(kv);
-  const keys = [];
-  let cursor = undefined;
-  do {
-    const page = await kv.list({ prefix: "checkin:", cursor, limit: 1000 });
-    for (const k of page.keys || []) keys.push(k.name);
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
-
-  if (keys.length === 0) return [];
-  const items = await Promise.all(keys.map((name) => kv.get(name, "json")));
-  return items.filter((x) => x && typeof x === "object");
+async function getSettings(db) {
+  const res = await db.prepare("SELECT key, value FROM settings").all();
+  const out = { ...DEFAULT_SETTINGS };
+  for (const r of res.results || []) out[r.key] = r.value;
+  return out;
 }
 
 async function sendPushNotification(targetProfile, title, body, origin, accessKey) {
@@ -223,43 +179,50 @@ export default {
       return jsonResp({ error: "口令不正确" }, 401);
     }
 
-    const kv = env.POUR_KV;
+    const db = env.DB;
 
     try {
       if (request.method === "GET" && pathname === "/api/health") {
-        return jsonResp({ ok: true, time: nowBeijingParts().full, storage: "isolated-kv-v2" });
+        return jsonResp({ ok: true, time: nowBeijingParts().full, storage: "d1-strong" });
       }
 
       if (request.method === "GET" && pathname === "/api/state") {
         const month = (url.searchParams.get("month") || "").trim();
-        const [profiles, settings, allCheckins] = await Promise.all([
-          getProfiles(kv),
-          getSettings(kv),
-          getAllCheckins(kv),
-        ]);
+        const [profiles, settings] = await Promise.all([getProfiles(db), getSettings(db)]);
 
-        const sorted = [...allCheckins].sort((a, b) => {
-          if (a.happened_at !== b.happened_at) return String(b.happened_at).localeCompare(String(a.happened_at));
-          return String(b.id || "").localeCompare(String(a.id || ""));
-        });
-
-        const checkins =
-          month.length === 7
-            ? sorted.filter((c) => typeof c.date_str === "string" && c.date_str.startsWith(`${month}-`))
-            : sorted.slice(0, 500);
+        let checkinsRes;
+        if (month.length === 7) {
+          checkinsRes = await db
+            .prepare("SELECT * FROM checkins WHERE date_str LIKE ? ORDER BY happened_at DESC, id DESC")
+            .bind(`${month}-%`)
+            .all();
+        } else {
+          checkinsRes = await db
+            .prepare("SELECT * FROM checkins ORDER BY happened_at DESC, id DESC LIMIT 500")
+            .all();
+        }
 
         const latest = {};
         const active_brewing = {};
         const nowMs = Date.now();
         for (const p of profiles) {
-          latest[p.id] = sorted.find((c) => c.user_id === p.id) || null;
-          active_brewing[p.id] = sorted.find((c) => c.user_id === p.id && isActiveBrewing(c, nowMs)) || null;
+          const lastRow = await db
+            .prepare("SELECT * FROM checkins WHERE user_id = ? ORDER BY happened_at DESC, id DESC LIMIT 1")
+            .bind(p.id)
+            .first();
+          latest[p.id] = lastRow || null;
+
+          const brewRow = await db
+            .prepare("SELECT * FROM checkins WHERE user_id = ? AND status = 'brewing' ORDER BY happened_at DESC, id DESC LIMIT 1")
+            .bind(p.id)
+            .first();
+          active_brewing[p.id] = brewRow && isActiveBrewing(brewRow, nowMs) ? brewRow : null;
         }
 
         return jsonResp({
           profiles,
           settings,
-          checkins,
+          checkins: checkinsRes.results || [],
           latest,
           active_brewing,
           server_time: nowBeijingParts().full,
@@ -295,16 +258,16 @@ export default {
         const note = String(payload.note || "").trim().slice(0, 200);
         const status = payload.status === "brewing" ? "brewing" : "done";
 
-        // 如果是开始喝，防止短时间内重复点两下生成两条正在喝
         if (status === "brewing") {
-          const all = await getAllCheckins(kv);
-          const existing = all.find((c) => c.user_id === userId && isActiveBrewing(c));
-          if (existing) {
+          const existing = await db
+            .prepare("SELECT * FROM checkins WHERE user_id = ? AND status = 'brewing' ORDER BY happened_at DESC LIMIT 1")
+            .bind(userId)
+            .first();
+          if (existing && isActiveBrewing(existing)) {
             return jsonResp({ ok: true, checkin: existing, already_brewing: true }, 200);
           }
         }
 
-        // 全局唯一 ID，独立写入单条 key，永远不覆盖任何人
         const rand = Math.random().toString(36).slice(2, 8);
         const id = `${Date.now()}_${userId}_${rand}`;
         const record = {
@@ -322,10 +285,31 @@ export default {
           note,
           created_at: nowParts.full,
         };
-        await kv.put(`checkin:${id}`, JSON.stringify(record));
 
-        // 异步通知另一位成员
-        const profiles = await getProfiles(kv);
+        await db
+          .prepare(
+            `INSERT INTO checkins
+              (id, user_id, status, happened_at, date_str, time_str, ended_at, end_time_str, duration_min, flavor, rating, note, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            record.id,
+            record.user_id,
+            record.status,
+            record.happened_at,
+            record.date_str,
+            record.time_str,
+            record.ended_at,
+            record.end_time_str,
+            record.duration_min,
+            record.flavor,
+            record.rating,
+            record.note,
+            record.created_at
+          )
+          .run();
+
+        const profiles = await getProfiles(db);
         const sender = profiles.find((p) => p.id === userId);
         const receiver = profiles.find((p) => p.id !== userId);
         if (receiver && receiver.push_url) {
@@ -359,13 +343,12 @@ export default {
         return jsonResp({ ok: true, checkin: record }, 201);
       }
 
-      // 结束正在喝的这一杯（更新同一条记录，不新增第二条）
       if (request.method === "POST" && pathname === "/api/checkins/finish") {
         const payload = await request.json().catch(() => ({}));
         const id = String(payload.id || "").trim();
         if (!id) return jsonResp({ error: "缺少记录 ID" }, 400);
 
-        const existing = await kv.get(`checkin:${id}`, "json");
+        const existing = await db.prepare("SELECT * FROM checkins WHERE id = ?").bind(id).first();
         if (!existing) return jsonResp({ error: "记录不存在" }, 404);
 
         const nowParts = nowBeijingParts();
@@ -374,20 +357,18 @@ export default {
         const note = String(payload.note || existing.note || "").trim().slice(0, 200);
         const durationMin = calcDurationMin(existing.happened_at, nowParts.full);
 
-        const updated = {
-          ...existing,
-          status: "done",
-          ended_at: nowParts.full,
-          end_time_str: nowParts.time,
-          duration_min: durationMin,
-          flavor,
-          rating,
-          note,
-        };
-        await kv.put(`checkin:${id}`, JSON.stringify(updated));
+        await db
+          .prepare(
+            `UPDATE checkins
+             SET status = 'done', ended_at = ?, end_time_str = ?, duration_min = ?, flavor = ?, rating = ?, note = ?
+             WHERE id = ?`
+          )
+          .bind(nowParts.full, nowParts.time, durationMin, flavor, rating, note, id)
+          .run();
 
-        // 结束推送给对方
-        const profiles = await getProfiles(kv);
+        const updated = await db.prepare("SELECT * FROM checkins WHERE id = ?").bind(id).first();
+
+        const profiles = await getProfiles(db);
         const sender = profiles.find((p) => p.id === updated.user_id);
         const receiver = profiles.find((p) => p.id !== updated.user_id);
         if (receiver && receiver.push_url) {
@@ -419,7 +400,7 @@ export default {
         if (!idStr || idStr.includes("/")) {
           return jsonResp({ error: "无效的记录 ID" }, 400);
         }
-        await kv.delete(`checkin:${idStr}`);
+        await db.prepare("DELETE FROM checkins WHERE id = ?").bind(idStr).run();
         return jsonResp({ ok: true, deleted: idStr });
       }
 
@@ -438,19 +419,19 @@ export default {
         if (!name) return jsonResp({ error: "昵称不能为空" }, 400);
         if (avatar.length > 600000) return jsonResp({ error: "头像图片过大" }, 400);
 
-        // 每人独立 key profile:a / profile:b，绝不互相覆盖
-        const profiles = await getProfiles(kv);
+        const profiles = await getProfiles(db);
         const current = profiles.find((p) => p.id === id) || DEFAULT_PROFILES[id];
-        const updated = {
-          ...current,
-          id,
-          name,
-          color: color || current.color,
-          avatar,
-          badge,
-          push_url: pushUrl,
-        };
-        await kv.put(`profile:${id}`, JSON.stringify(updated));
+        const finalColor = color || current.color;
+
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO profiles (id, name, color, avatar, badge, push_url)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .bind(id, name, finalColor, avatar, badge, pushUrl)
+          .run();
+
+        const updated = await db.prepare("SELECT * FROM profiles WHERE id = ?").bind(id).first();
         return jsonResp({ ok: true, profile: updated });
       }
 
@@ -459,7 +440,7 @@ export default {
         const id = String(payload.id || "").trim();
         const pushUrl = String(payload.push_url || "").trim();
         if (id !== "a" && id !== "b") return jsonResp({ error: "无效的成员 ID" }, 400);
-        const profiles = await getProfiles(kv);
+        const profiles = await getProfiles(db);
         const target = profiles.find((p) => p.id === id);
         if (!target) return jsonResp({ error: "成员不存在" }, 404);
         const testProfile = { ...target, push_url: pushUrl || target.push_url || "" };
@@ -478,7 +459,6 @@ export default {
 
       if (request.method === "POST" && pathname === "/api/settings") {
         const payload = await request.json().catch(() => ({}));
-        const settings = await getSettings(kv);
         const allowed = ["app_title", "app_subtitle", "app_icon"];
         const updated = [];
         for (const k of allowed) {
@@ -488,18 +468,15 @@ export default {
               return jsonResp({ error: "图标过大" }, 400);
             }
             if (k !== "app_icon") val = val.trim().slice(0, 40);
-            settings[k] = val;
+            await db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(k, val).run();
             updated.push(k);
           }
         }
-        await kv.put("settings", JSON.stringify(settings));
         return jsonResp({ ok: true, updated });
       }
 
       if (request.method === "POST" && pathname === "/api/clear-all") {
-        const all = await getAllCheckins(kv);
-        await Promise.all(all.map((c) => kv.delete(`checkin:${c.id}`)));
-        await kv.delete("checkins");
+        await db.prepare("DELETE FROM checkins").run();
         return jsonResp({ ok: true });
       }
 
